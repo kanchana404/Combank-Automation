@@ -2,9 +2,8 @@
 """
 Seed script to insert Google OAuth tokens into MongoDB
 Usage: 
-    python seed_tokens.py
+    python seed_tokens.py   # with ACCESS_TOKEN and REFRESH_TOKEN in the environment
     python seed_tokens.py --access-token TOKEN --refresh-token TOKEN
-    ACCESS_TOKEN=xxx REFRESH_TOKEN=xxx python seed_tokens.py
 """
 
 import os
@@ -27,18 +26,14 @@ MONGODB_COLLECTION_NAME = os.getenv("MONGODB_COLLECTION_NAME", "google_tokens")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 
-# Default tokens (can be overridden by command line or environment)
-DEFAULT_ACCESS_TOKEN = "ya29.a0AUMWg_I5zOq_qQPz1Jt5pl6Fk9XrBLS8Gf9TvX3kHvsBcq7riktfsNpsY38pU777UroOzJaKZsUsg1LgnVET3hqoyWgy85nyQbOiQD6N_zQ1s4yC7atVtvXqGhbSTd4Sn8RA-uNpc99AjoWc8vilROe9MRCFH0p1pfLb-pcf-g2qnzABpgtOg_6mcME_jYuM3Yb7H6gaCgYKAYYSARASFQHGX2Milgj9tPrgbblOoU7nwlEIYw0206"
-DEFAULT_REFRESH_TOKEN = "1//0gv96nQvuRW2FCgYIARAAGBASNwF-L9IrZ258S1mbiyB80Cko4pcdjNHSbrK20Us6tDna3FR2cQf-HIkM7WS8IkJZLLACCcKYyTk"
-
 SCOPES = ['https://www.googleapis.com/auth/gmail.readonly']
 
 def seed_tokens(access_token=None, refresh_token=None, force=False):
     """Seed Google OAuth tokens into MongoDB"""
     
-    # Get tokens from arguments, environment, or defaults
-    ACCESS_TOKEN = access_token or os.getenv("ACCESS_TOKEN") or DEFAULT_ACCESS_TOKEN
-    REFRESH_TOKEN = refresh_token or os.getenv("REFRESH_TOKEN") or DEFAULT_REFRESH_TOKEN
+    # Get tokens from arguments or the local environment
+    ACCESS_TOKEN = access_token or os.getenv("ACCESS_TOKEN")
+    REFRESH_TOKEN = refresh_token or os.getenv("REFRESH_TOKEN")
     
     # Validate MongoDB URI
     if not MONGODB_URI:
@@ -52,7 +47,6 @@ def seed_tokens(access_token=None, refresh_token=None, force=False):
         print("Please provide tokens via:")
         print("  1. Command line: --access-token TOKEN --refresh-token TOKEN")
         print("  2. Environment: ACCESS_TOKEN=xxx REFRESH_TOKEN=xxx")
-        print("  3. Update DEFAULT_ACCESS_TOKEN and DEFAULT_REFRESH_TOKEN in seed_tokens.py")
         sys.exit(1)
     
     # Validate client credentials
@@ -60,8 +54,7 @@ def seed_tokens(access_token=None, refresh_token=None, force=False):
         print("WARNING: GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET not found")
         print("Tokens will be saved but may need client credentials for refresh")
     
-    mongo_host = MONGODB_URI.split('@')[1] if '@' in MONGODB_URI else 'localhost'
-    print(f"Connecting to MongoDB: {mongo_host}")
+    print("Connecting to MongoDB")
     
     try:
         # Connect to MongoDB
@@ -112,16 +105,7 @@ def seed_tokens(access_token=None, refresh_token=None, force=False):
             print("SUCCESS: Tokens saved to MongoDB successfully!")
             print(f"   Database: {MONGODB_DB_NAME}")
             print(f"   Collection: {MONGODB_COLLECTION_NAME}")
-            print(f"   Document ID: google_oauth_tokens")
-            
-            # Verify the saved document
-            saved = collection.find_one({'_id': 'google_oauth_tokens'})
-            if saved:
-                print("\nSaved token details:")
-                print(f"   Access Token: {saved['access_token'][:50]}...")
-                print(f"   Refresh Token: {saved['refresh_token'][:50]}...")
-                print(f"   Scopes: {', '.join(saved['scopes'])}")
-                print(f"   Updated At: {saved['updated_at']}")
+            print("   Document ID: google_oauth_tokens")
         else:
             print("WARNING: No changes made to database")
         
@@ -129,16 +113,16 @@ def seed_tokens(access_token=None, refresh_token=None, force=False):
         client.close()
         print("\nSUCCESS: Seed script completed successfully!")
         
-    except ConnectionFailure as e:
-        print(f"ERROR: MongoDB connection failed: {str(e)}")
+    except ConnectionFailure:
+        print("ERROR: MongoDB connection failed")
         print("Please check your MONGODB_URI in .env file")
         sys.exit(1)
-    except OperationFailure as e:
-        print(f"ERROR: MongoDB operation failed: {str(e)}")
+    except OperationFailure:
+        print("ERROR: MongoDB operation failed")
         print("Please check your MongoDB credentials and permissions")
         sys.exit(1)
-    except Exception as e:
-        print(f"ERROR: {str(e)}")
+    except Exception:
+        print("ERROR: Failed to seed credentials")
         sys.exit(1)
 
 if __name__ == "__main__":

@@ -201,9 +201,8 @@ def get_gmail_service():
             credentials.refresh(GoogleRequest())
             save_tokens(credentials)  # Save refreshed tokens to MongoDB
             logger.info("Token refreshed and saved to MongoDB")
-        except Exception as e:
-            logger.error(f"Error refreshing token: {str(e)}")
-            raise HTTPException(status_code=401, detail=f"Token refresh failed: {str(e)}")
+        except Exception:
+            raise HTTPException(status_code=401, detail="Token refresh failed.") from None
     
     service = build('gmail', 'v1', credentials=credentials)
     return service
@@ -1283,7 +1282,7 @@ def auth_status():
         if not credentials:
             return {
                 "authenticated": False,
-                "message": "No tokens found. Please set tokens using POST /auth/tokens or seed MongoDB using seed_tokens.py"
+                "message": "No credentials configured."
             }
         
         # Check if token is valid
@@ -1297,15 +1296,15 @@ def auth_status():
                         "message": "Tokens refreshed successfully and saved to MongoDB",
                         "expired": False
                     }
-                except Exception as e:
+                except Exception:
                     return {
                         "authenticated": False,
-                        "message": f"Token expired and refresh failed: {str(e)}. Please update tokens using POST /auth/tokens"
+                        "message": "Credential refresh failed."
                     }
             else:
                 return {
                     "authenticated": False,
-                    "message": "Token expired and no refresh token available. Please set tokens using POST /auth/tokens"
+                    "message": "Credentials expired. Reauthorization required."
                 }
         
         return {
@@ -1314,147 +1313,12 @@ def auth_status():
             "expired": False,
             "scopes": credentials.scopes
         }
-    except Exception as e:
+    except Exception:
         return {
             "authenticated": False,
-            "message": f"Error checking status: {str(e)}"
+            "message": "Unable to check credential status."
         }
 
-
-class TokenRequest(BaseModel):
-    access_token: str
-    refresh_token: str
-
-@app.get("/auth/tokens")
-def get_tokens():
-    """Get current access token and refresh token (for VPS deployment)"""
-    try:
-        credentials = load_tokens()
-        if not credentials:
-            raise HTTPException(
-                status_code=404,
-                detail="No tokens found. Please authenticate first at /auth/google"
-            )
-        
-        # Refresh token if expired
-        if credentials.expired and credentials.refresh_token:
-            try:
-                credentials.refresh(GoogleRequest())
-                save_tokens(credentials)
-            except Exception as e:
-                logger.warning(f"Could not refresh token: {str(e)}")
-        
-        return {
-            "success": True,
-            "access_token": credentials.token,
-            "refresh_token": credentials.refresh_token,
-            "expired": credentials.expired,
-            "token_uri": credentials.token_uri,
-            "scopes": credentials.scopes,
-            "instructions": {
-                "for_vps": "Copy these tokens and set them as environment variables:",
-                "access_token_env": "GOOGLE_ACCESS_TOKEN",
-                "refresh_token_env": "GOOGLE_REFRESH_TOKEN",
-                "note": "The refresh token is long-lived and can be used to get new access tokens automatically."
-            }
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting tokens: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Error retrieving tokens: {str(e)}")
-
-@app.post("/auth/tokens")
-def set_tokens(request: TokenRequest):
-    """Manually set access token and refresh token (for VPS deployment)"""
-    try:
-        if not request.access_token or not request.refresh_token:
-            raise HTTPException(
-                status_code=400,
-                detail="Both access_token and refresh_token are required"
-            )
-        
-        # Create credentials object
-        credentials = Credentials(
-            token=request.access_token,
-            refresh_token=request.refresh_token,
-            token_uri="https://oauth2.googleapis.com/token",
-            client_id=GOOGLE_CLIENT_ID,
-            client_secret=GOOGLE_CLIENT_SECRET,
-            scopes=SCOPES
-        )
-        
-        # Verify token works by trying to refresh if expired
-        if credentials.expired:
-            try:
-                credentials.refresh(GoogleRequest())
-            except Exception as e:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid refresh token: {str(e)}"
-                )
-        
-        # Save tokens
-        save_tokens(credentials)
-        
-        logger.info("Tokens set manually via API")
-        
-        return {
-            "success": True,
-            "message": "Tokens saved successfully",
-            "expired": credentials.expired,
-            "note": "Tokens are now stored and will be used for Gmail API access"
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error setting tokens: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Error setting tokens: {str(e)}")
-
-@app.get("/auth/tokens/export")
-def export_tokens():
-    """Export tokens as JSON (for backup/VPS deployment)"""
-    try:
-        credentials = load_tokens()
-        if not credentials:
-            raise HTTPException(
-                status_code=404,
-                detail="No tokens found. Please authenticate first at /auth/google"
-            )
-        
-        # Refresh token if expired
-        if credentials.expired and credentials.refresh_token:
-            try:
-                credentials.refresh(GoogleRequest())
-                save_tokens(credentials)
-            except Exception as e:
-                logger.warning(f"Could not refresh token: {str(e)}")
-        
-        token_data = {
-            "access_token": credentials.token,
-            "refresh_token": credentials.refresh_token,
-            "token_uri": credentials.token_uri,
-            "client_id": credentials.client_id,
-            "client_secret": credentials.client_secret,
-            "scopes": credentials.scopes,
-            "expired": credentials.expired
-        }
-        
-        return {
-            "success": True,
-            "tokens": token_data,
-            "instructions": {
-                "for_vps": "Use these tokens in your VPS deployment:",
-                "method1": "Set environment variables: GOOGLE_ACCESS_TOKEN and GOOGLE_REFRESH_TOKEN",
-                "method2": "Or use POST /auth/tokens endpoint to set them programmatically",
-                "method3": "Or copy google_tokens.json file to your VPS"
-            }
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error exporting tokens: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Error exporting tokens: {str(e)}")
 
 @app.post("/scrape")
 def scrape_endpoint(request: LoginRequest):

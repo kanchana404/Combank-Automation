@@ -21,4 +21,7 @@ ENV
 .DS_Store
 Thumbs.db
 *.log
-
+.env
+.env.*
+google_tokens.json
+.playwright-mcp/

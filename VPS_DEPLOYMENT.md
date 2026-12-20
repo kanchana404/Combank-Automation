@@ -1,216 +1,26 @@
-# VPS Deployment Guide - Google OAuth Tokens
+# Gmail OAuth for the ComBank scraper
 
-## Overview
+Use a trusted Google OAuth client to authorize read-only Gmail access and obtain a matching access token and refresh token. The scraper uses these credentials internally to retrieve ComBank verification emails. It has no HTTP interface for issuing, exporting or setting credentials.
 
-When deploying to a VPS, you have **three options** for handling Google OAuth tokens:
+## Configure the VPS
 
-1. **Environment Variables** (Recommended for Docker)
-2. **Token File** (google_tokens.json)
-3. **Manual Token Setting via API**
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` through your deployment's secret manager. Choose the credential source for the service. It checks these sources in order.
 
-## Option 1: Environment Variables (Recommended)
+1. **MongoDB**. Configure `MONGODB_URI` and follow the [one-time seed instructions](MONGODB_SETUP.md). This is the preferred source across container restarts.
+2. **Runtime environment**. Supply both `GOOGLE_ACCESS_TOKEN` and `GOOGLE_REFRESH_TOKEN` as service secrets. The seed script uses different variable names. Changing these service secrets will have no effect while the service loads an existing MongoDB record.
+3. **Local backup**. The service can load `google_tokens.json` as a last resort. Restrict access to the service account. Container-local storage may disappear on redeployment.
 
-### Step 1: Get Your Tokens
+Keep secrets out of source files, shell history, deployment logs and container images. Redeploy the service after changing its environment. Limit access to the service to trusted callers and use HTTPS for remote requests.
 
-1. **On your local machine**, authenticate and get tokens:
-   ```bash
-   # Visit this URL in your browser (replace with your ngrok URL if needed)
-   http://localhost:8000/auth/google
-   ```
+## Verify the deployment
 
-2. **After authentication**, get the tokens:
-   ```bash
-   # Get tokens as JSON
-   curl http://localhost:8000/auth/tokens/export
-   
-   # Or get just the tokens
-   curl http://localhost:8000/auth/tokens
-   ```
+Run these checks on the VPS.
 
-3. **Copy the `access_token` and `refresh_token`** from the response.
-
-### Step 2: Set Environment Variables on VPS
-
-#### For Docker Compose:
-
-Edit `docker-compose.yml`:
-```yaml
-environment:
-  - GOOGLE_ACCESS_TOKEN=ya29.a0AfH6SMBx...  # Your access token
-  - GOOGLE_REFRESH_TOKEN=1//0gX...          # Your refresh token
+```sh
+curl --fail --silent --show-error http://localhost:8000/
+curl --fail --silent --show-error http://localhost:8000/auth/status
 ```
 
-#### For Direct Deployment:
+Check the `authenticated` field in the second response. This checks Gmail credential status only. The bank login and transaction sync run separately through `POST /scrape`.
 
-Create a `.env` file on your VPS:
-```bash
-GOOGLE_ACCESS_TOKEN=ya29.a0AfH6SMBx...
-GOOGLE_REFRESH_TOKEN=1//0gX...
-```
-
-Or export in your shell:
-```bash
-export GOOGLE_ACCESS_TOKEN="ya29.a0AfH6SMBx..."
-export GOOGLE_REFRESH_TOKEN="1//0gX..."
-```
-
-### Step 3: Deploy
-
-```bash
-docker-compose up -d --build
-```
-
-## Option 2: Token File (google_tokens.json)
-
-### Step 1: Get Token File Locally
-
-1. Authenticate locally: `http://localhost:8000/auth/google`
-2. Copy the `google_tokens.json` file that was created
-
-### Step 2: Upload to VPS
-
-```bash
-# Upload the file to your VPS
-scp google_tokens.json user@your-vps-ip:/path/to/your/app/
-```
-
-### Step 3: Deploy
-
-The application will automatically use the token file if environment variables are not set.
-
-## Option 3: Manual Token Setting via API
-
-### Step 1: Get Tokens Locally
-
-```bash
-curl http://localhost:8000/auth/tokens
-```
-
-### Step 2: Set Tokens on VPS
-
-After deploying to VPS, use the API endpoint:
-
-```bash
-curl -X POST http://your-vps-ip:8000/auth/tokens \
-  -H "Content-Type: application/json" \
-  -d '{
-    "access_token": "ya29.a0AfH6SMBx...",
-    "refresh_token": "1//0gX..."
-  }'
-```
-
-## Important Notes
-
-### Refresh Token
-
-- **Refresh tokens are long-lived** and don't expire (unless revoked)
-- The system **automatically refreshes** expired access tokens using the refresh token
-- You only need to set tokens **once** - they will be automatically maintained
-
-### Token Expiration
-
-- **Access tokens** expire after 1 hour
-- The system **automatically refreshes** them using the refresh token
-- No manual intervention needed after initial setup
-
-### Security
-
-- **Never commit** `google_tokens.json` to git (already in .gitignore)
-- **Never commit** tokens in environment variables to public repos
-- Use **secrets management** in production (AWS Secrets Manager, HashiCorp Vault, etc.)
-
-## API Endpoints for Token Management
-
-### Get Current Tokens
-```bash
-GET /auth/tokens
-```
-Returns current access token and refresh token.
-
-### Export Tokens (JSON)
-```bash
-GET /auth/tokens/export
-```
-Returns full token data as JSON for backup/deployment.
-
-### Set Tokens Manually
-```bash
-POST /auth/tokens
-Content-Type: application/json
-
-{
-  "access_token": "ya29...",
-  "refresh_token": "1//0gX..."
-}
-```
-
-### Check Token Status
-```bash
-GET /auth/status
-```
-Checks if tokens are valid and authenticated.
-
-## Quick Setup Script for VPS
-
-```bash
-#!/bin/bash
-
-# 1. Get tokens from local machine
-echo "Getting tokens from local machine..."
-TOKENS=$(curl -s http://localhost:8000/auth/tokens)
-
-ACCESS_TOKEN=$(echo $TOKENS | jq -r '.access_token')
-REFRESH_TOKEN=$(echo $TOKENS | jq -r '.refresh_token')
-
-# 2. Set on VPS via API (after deployment)
-echo "Setting tokens on VPS..."
-curl -X POST http://your-vps-ip:8000/auth/tokens \
-  -H "Content-Type: application/json" \
-  -d "{
-    \"access_token\": \"$ACCESS_TOKEN\",
-    \"refresh_token\": \"$REFRESH_TOKEN\"
-  }"
-
-echo "✅ Tokens set successfully!"
-```
-
-## Troubleshooting
-
-### Tokens Not Working
-
-1. **Check token status:**
-   ```bash
-   curl http://your-vps-ip:8000/auth/status
-   ```
-
-2. **Verify environment variables are set:**
-   ```bash
-   docker exec combank-scraper env | grep GOOGLE
-   ```
-
-3. **Check if tokens file exists:**
-   ```bash
-   docker exec combank-scraper ls -la google_tokens.json
-   ```
-
-### Token Refresh Fails
-
-If refresh fails, you need to re-authenticate:
-1. Visit `/auth/google` on your local machine
-2. Get new tokens
-3. Update on VPS using one of the methods above
-
-### Environment Variables Not Loading
-
-Make sure:
-- Variables are set in `docker-compose.yml` or `.env` file
-- Docker container is restarted after setting variables
-- No typos in variable names
-
-## Best Practices
-
-1. **Use environment variables** for Docker deployments
-2. **Backup your refresh token** - it's the most important one
-3. **Monitor token status** using `/auth/status` endpoint
-4. **Set up alerts** if token refresh fails
-5. **Rotate tokens** periodically for security
+If a refresh fails, confirm which credential source the service used and that the tokens belong to the configured OAuth client. If authorization has expired or been revoked, obtain a new grant and update the active credential source. See [credential rotation](MONGODB_SETUP.md#rotate-exposed-credentials) if the old credentials may have been exposed.

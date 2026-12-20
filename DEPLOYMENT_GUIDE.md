@@ -96,73 +96,27 @@ Add the following content (replace with your actual values):
 
 ```env
 # Google OAuth Configuration
-GOOGLE_CLIENT_ID=72712306621-jrie1ll0n592s3ik32nfm7gocbustun3.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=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
+GOOGLE_CLIENT_ID=<your-google-oauth-client-id>
+GOOGLE_CLIENT_SECRET=<your-google-oauth-client-secret>
 
 # MongoDB Configuration
-MONGODB_URI=mongodb+srv://username:password@cluster.mongodb.net/?appName=Cluster0
+MONGODB_URI=<your-mongodb-connection-string>
 MONGODB_DB_NAME=combank_scraper
 MONGODB_COLLECTION_NAME=google_tokens
 ```
 
-**Important:** Replace:
-- `username` and `password` with your MongoDB credentials
-- `cluster.mongodb.net` with your MongoDB cluster URL
+Keep the file private and out of Git and build contexts. You can also inject these values through the deployment's secret manager.
 
 ## Step 7: Seed Tokens to MongoDB
 
-### Option A: Using seed_tokens.py (Recommended)
+Run this step on a trusted administrative host with database access. Use the same MongoDB settings and Google OAuth client as the deployed service. Supply a read-only Gmail grant through the seed process environment as `ACCESS_TOKEN` and `REFRESH_TOKEN`. There are no built-in token values.
 
-1. **Get tokens from your local machine:**
-
-```bash
-# On your local machine, get tokens
-curl http://localhost:8000/auth/tokens
-```
-
-2. **Copy the access_token and refresh_token**
-
-3. **On VPS, update seed_tokens.py with tokens:**
-
-```bash
-nano seed_tokens.py
-```
-
-Update these lines:
-```python
-DEFAULT_ACCESS_TOKEN = "your_access_token_here"
-DEFAULT_REFRESH_TOKEN = "your_refresh_token_here"
-```
-
-4. **Run seed script:**
-
-```bash
-# Install Python dependencies if needed
-pip3 install pymongo python-dotenv
-
-# Run seed script
+```sh
+python3 -m pip install -r requirements.txt
 python3 seed_tokens.py
 ```
 
-### Option B: Using Command Line
-
-```bash
-python3 seed_tokens.py \
-  --access-token "ya29.a0AUMWg_..." \
-  --refresh-token "1//0gv96nQvuRW2FCgYIARAAGBASNwF-..."
-```
-
-### Option C: Using API After Deployment
-
-After deploying, you can set tokens via API:
-```bash
-curl -X POST http://localhost:8000/auth/tokens \
-  -H "Content-Type: application/json" \
-  -d '{
-    "access_token": "ya29...",
-    "refresh_token": "1//0gX..."
-  }'
-```
+For an existing deployment, check the target database before confirming an overwrite. The service loads MongoDB credentials first, then the `GOOGLE_ACCESS_TOKEN` and `GOOGLE_REFRESH_TOKEN` environment pair, then its local backup. See [MongoDB setup and credential rotation](MONGODB_SETUP.md) for details.
 
 ## Step 8: Verify Docker and Docker Compose
 
@@ -213,17 +167,9 @@ docker-compose logs --tail=50
 
 ## Step 11: Configure Firewall
 
+Keep the scraper port private. Bind it to loopback if using a local reverse proxy. Restrict remote access to the authorized sync service and use authenticated HTTPS. Check both the Docker port mapping and host firewall rules.
+
 ```bash
-# Allow port 8000
-sudo ufw allow 8000/tcp
-
-# If UFW is not active, enable it
-sudo ufw enable
-
-# Reload firewall
-sudo ufw reload
-
-# Check firewall status
 sudo ufw status
 ```
 
@@ -237,7 +183,7 @@ sudo ufw status
 6. Click **Add Rule**:
    - **Type:** Custom TCP
    - **Port Range:** 8000
-   - **Source:** 0.0.0.0/0 (or your specific IP for better security)
+   - **Source:** the private security group of your trusted proxy, only when it needs direct access
    - **Description:** ComBank API
 7. Click **Save Rules**
 
@@ -260,36 +206,11 @@ Expected response:
 curl http://localhost:8000/auth/status
 ```
 
-### Test Scraper Endpoint
+Check the `authenticated` field for Gmail status. This check does not log in to ComBank.
 
-```bash
-curl -X POST "http://localhost:8000/scrape" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "username": "YOUR_USERNAME",
-    "password": "YOUR_PASSWORD",
-    "headless": true
-  }' \
-  --max-time 180
-```
+### Test the scraper
 
-### Test from Your Local Machine
-
-Replace `YOUR_VPS_IP` with your actual VPS IP:
-
-```bash
-# Health check
-curl http://YOUR_VPS_IP:8000/
-
-# Scraper endpoint
-curl -X POST "http://YOUR_VPS_IP:8000/scrape" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "username": "YOUR_USERNAME",
-    "password": "YOUR_PASSWORD"
-  }' \
-  --max-time 180
-```
+Use the authorized finance sync client to call `POST /scrape` over a protected connection when ready to perform a real bank login. Keep credentials out of shell commands and logs.
 
 ## Step 14: Get Your VPS IP Address
 
@@ -399,10 +320,9 @@ load_dotenv()
 client = MongoClient(os.getenv('MONGODB_URI'))
 db = client[os.getenv('MONGODB_DB_NAME', 'combank_scraper')]
 collection = db[os.getenv('MONGODB_COLLECTION_NAME', 'google_tokens')]
-doc = collection.find_one({'_id': 'google_oauth_tokens'})
+doc = collection.find_one({'_id': 'google_oauth_tokens'}, {'_id': 1})
 if doc:
     print('Tokens found in MongoDB')
-    print(f'Access Token: {doc[\"access_token\"][:50]}...')
 else:
     print('No tokens found. Run seed_tokens.py')
 "
@@ -587,11 +507,11 @@ Required in `.env` file:
 
 ```env
 # Google OAuth (for token refresh)
-GOOGLE_CLIENT_ID=your_client_id
-GOOGLE_CLIENT_SECRET=your_client_secret
+GOOGLE_CLIENT_ID=<your-google-oauth-client-id>
+GOOGLE_CLIENT_SECRET=<your-google-oauth-client-secret>
 
 # MongoDB (for token storage)
-MONGODB_URI=mongodb+srv://username:password@cluster.mongodb.net/?appName=Cluster0
+MONGODB_URI=<your-mongodb-connection-string>
 MONGODB_DB_NAME=combank_scraper
 MONGODB_COLLECTION_NAME=google_tokens
 ```
@@ -608,17 +528,8 @@ MONGODB_COLLECTION_NAME=google_tokens
 
 ## Next Steps After Deployment
 
-1. **Verify tokens are working:**
-   ```bash
-   curl http://YOUR_VPS_IP:8000/auth/status
-   ```
-
-2. **Test the scraper:**
-   ```bash
-   curl -X POST "http://YOUR_VPS_IP:8000/scrape" \
-     -H "Content-Type: application/json" \
-     -d '{"username": "YOUR_USERNAME", "password": "YOUR_PASSWORD"}'
-   ```
+1. On the VPS, check Gmail status with `curl http://localhost:8000/auth/status`.
+2. Check the next authorized sync for successful retrieval of the expected accounts.
 
 3. **Monitor logs:**
    ```bash
@@ -634,7 +545,7 @@ MONGODB_COLLECTION_NAME=google_tokens
 
 If you encounter issues:
 1. Check logs: `docker-compose logs -f`
-2. Verify environment variables: `cat .env`
+2. Verify the required environment variables are present without printing their values
 3. Test MongoDB connection
 4. Check firewall and security groups
 5. Verify tokens are in MongoDB
