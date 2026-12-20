@@ -356,39 +356,16 @@ def get_combank_otp():
         raise HTTPException(status_code=500, detail=f"Error retrieving OTP: {str(e)}")
 
 def get_chrome_options(headless=True):
-    """Configure Chrome options for headless or visible mode"""
+    """Use normal Chrome defaults, with only the container requirements."""
     chrome_options = Options()
     if headless:
-        chrome_options.add_argument('--headless=new')  # Use new headless mode
-    chrome_options.add_argument('--no-sandbox')  # Required for Linux VPS
-    chrome_options.add_argument('--disable-dev-shm-usage')  # Overcome limited resource problems
-    chrome_options.add_argument('--disable-gpu')  # Disable GPU hardware acceleration
-    chrome_options.add_argument('--window-size=1280,720')  # Smaller window to save memory
-    chrome_options.add_argument('--disable-blink-features=AutomationControlled')  # Avoid detection
-    chrome_options.add_argument('--disable-extensions')  # Disable extensions
-    chrome_options.add_argument('--disable-software-rasterizer')  # Disable software rasterizer
-    chrome_options.add_argument('--disable-setuid-sandbox')  # Disable setuid sandbox
-    chrome_options.add_argument('--disable-background-timer-throttling')
-    chrome_options.add_argument('--disable-backgrounding-occluded-windows')
-    chrome_options.add_argument('--disable-renderer-backgrounding')
-    chrome_options.add_argument('--disable-crash-reporter')  # Disable crash reporter
-    chrome_options.add_argument('--disable-logging')  # Disable logging
-    chrome_options.add_argument('--log-level=3')  # Only show fatal errors
-    chrome_options.add_argument('--disable-features=VizDisplayCompositor,TranslateUI')  # Reduce memory
-    chrome_options.add_argument('--disable-translate')  # Disable translate
-    chrome_options.add_argument('--js-flags=--max-old-space-size=128')  # Limit JS heap
-    chrome_options.add_argument('--disable-ipc-flooding-protection')
-    chrome_options.add_argument('--disable-default-apps')
-    chrome_options.add_argument('--disable-popup-blocking')
-    chrome_options.add_argument('--disable-hang-monitor')
-    chrome_options.add_argument('--disable-prompt-on-repost')
-    chrome_options.add_argument('--memory-pressure-off')  # Disable memory pressure signals
-    chrome_options.add_argument('--renderer-process-limit=1')  # Limit renderer processes
-    chrome_options.add_experimental_option("excludeSwitches", ["enable-logging"])
-    chrome_options.add_experimental_option('useAutomationExtension', False)
-    if not headless:
-        chrome_options.add_experimental_option("detach", True)
+        chrome_options.add_argument("--headless=new")
+    chrome_options.add_argument("--window-size=1280,720")
+    if hasattr(os, "geteuid") and os.geteuid() == 0:  # Chrome runs as root in the Railway image.
+        chrome_options.add_argument("--no-sandbox")
+    chrome_options.add_argument("--disable-dev-shm-usage")
     return chrome_options
+
 
 def dismiss_preferred_browser_modal(driver):
     """Click OK on the 'Preferred browser' modal. It opens on top of the other
@@ -704,6 +681,36 @@ CONTINUE_BUTTON = '#login-form input[type="submit"][value="Continue"]'
 LOGIN_BUTTON = '#login-form input[type="submit"][value="Login"]'
 
 
+class BankLoginPageUnavailable(Exception):
+    """The public sign-in page failed before the bank could check credentials."""
+
+
+def _login_page_state(driver, button_selector):
+    """Observe readiness without reading any credential values or closing dialogs."""
+    return driver.execute_script("""
+        const visible = el => el.getClientRects().length &&
+            getComputedStyle(el).visibility !== 'hidden';
+        const anyVisible = selector => [...document.querySelectorAll(selector)].some(visible);
+        const submit = anyVisible(arguments[0]);
+        const dialog = anyVisible('[role="dialog"]');
+        const spinner = anyVisible('.modal-overlay');
+        const untranslated = [...document.querySelectorAll(
+            '#login-form input[type="submit"], #login-form input[type="text"]'
+        )].some(el => visible(el) && (el.type === 'submit' ? el.value : el.placeholder)
+            .startsWith('message.'));
+        const refused = performance.getEntriesByType('resource').some(r => {
+            if (r.responseStatus !== 403) return false;
+            const url = new URL(r.name);
+            return url.origin === location.origin && (
+                url.pathname === '/messages/ApplicationResources.properties' ||
+                url.pathname.startsWith('/eBankingRest/api/v1/public/') ||
+                url.pathname === '/eBankingRest/api/v1/logout/implicit'
+            );
+        });
+        return {submit, dialog, spinner, untranslated, refused};
+    """, button_selector)
+
+
 def _login_control(driver, selector):
     """Resolve the current, unobstructed control on each wait poll."""
     for control in driver.find_elements(By.CSS_SELECTOR, selector):
@@ -727,6 +734,11 @@ def _fill_login_step(driver, field_selector, button_selector, value, step, timeo
     """Retry only DOM interaction. A submitted login must never be replayed here."""
     def fill_and_find_button(browser):
         try:
+            # The submit control may be disabled until typing starts. Require
+            # its label to load first, then require it to be enabled below.
+            state = _login_page_state(browser, button_selector)
+            if state["dialog"] or state["spinner"] or state["untranslated"] or not state["submit"]:
+                return False
             field = _login_control(browser, field_selector)
             if field is None:
                 return False
@@ -749,6 +761,15 @@ def _fill_login_step(driver, field_selector, button_selector, value, step, timeo
     try:
         return WebDriverWait(driver, timeout, poll_frequency=0.35).until(fill_and_find_button)
     except TimeoutException:
+        state = _login_page_state(driver, button_selector)
+        # Ignore incidental failures such as a blocked analytics request.
+        # Give transient loading states the full wait to resolve.
+        if (step == "username" and state["refused"] and state["untranslated"]
+                and (state["dialog"] or state["spinner"])):
+            logger.warning("ComBank refused public login resources (HTTP 403); sign-in stopped.")
+            raise BankLoginPageUnavailable(
+                "ComBank denied resources needed to load the sign-in page."
+            ) from None
         # Only log counts and HTTP status codes. Never log form values or URLs.
         diagnostics = driver.execute_script("""
             return {
@@ -1204,6 +1225,9 @@ def scrape_account_data(username: str, password: str, headless: bool = True, ret
         error_msg = str(e)
         error_type = type(e).__name__
         
+        if isinstance(e, BankLoginPageUnavailable):
+            return {"success": False, "error_type": error_type, "error": error_msg}
+
         # Check if it's a session error and we can retry
         if 'InvalidSessionIdException' in error_type or 'invalid session' in error_msg.lower():
             logger.warning(f"Browser session invalid: {error_msg}")
@@ -1444,7 +1468,7 @@ def scrape_endpoint(request: LoginRequest):
             error_type = result.get('error_type', 'Exception')
             logger.error(f"Scraping failed: {error_type}: {error_detail}")
             raise HTTPException(
-                status_code=500, 
+                status_code=502 if error_type == "BankLoginPageUnavailable" else 500,
                 detail={
                     "error": error_detail,
                     "error_type": error_type,

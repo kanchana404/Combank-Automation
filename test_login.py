@@ -1,5 +1,7 @@
 """Exercise the login form in Chrome with local markup and dummy values only."""
 import unittest
+from unittest.mock import patch
+from fastapi import HTTPException
 from urllib.parse import quote
 
 from selenium import webdriver
@@ -7,6 +9,7 @@ from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 
 from main import (
+    BankLoginPageUnavailable, LoginRequest, _login_page_state, scrape_endpoint,
     CONTINUE_BUTTON, LOGIN_BUTTON, PASSWORD_FIELD, USERNAME_FIELD, _fill_login_step,
 )
 
@@ -84,6 +87,50 @@ class LoginTest(unittest.TestCase):
             _fill_login_step(self.driver, USERNAME_FIELD, CONTINUE_BUTTON, "sample-user", "username", timeout=.4)
         self.assertEqual(self.driver.find_element(By.ID, "user").get_property("value"), "")
         self.assertEqual(self.driver.execute_script("return window.submissions"), 0)
+
+    def test_refused_login_resources_never_receive_username(self):
+        self.load_form("""
+            const next = document.getElementById('next');
+            next.value = 'message.mobile.login.jsp.continue';
+            const user = document.getElementById('user');
+            user.placeholder = 'message.common.username2';
+            window.typed = false;
+            user.oninput = () => window.typed = true;
+            document.body.insertAdjacentHTML('beforeend',
+                '<div role="dialog">message.common.errors</div>' +
+                '<div class="modal-overlay">message.common.pleaseWait</div>');
+        """)
+        # The fixture is a data URL. Simulate the reported resource failure
+        # while using the real browser for the dialog and untranslated labels.
+        def report_denial(browser, selector):
+            return {**_login_page_state(browser, selector), "refused": True}
+        with patch('main._login_page_state', side_effect=report_denial):
+            with self.assertRaises(BankLoginPageUnavailable):
+                _fill_login_step(self.driver, USERNAME_FIELD, CONTINUE_BUTTON,
+                                 "sample-user", "username", timeout=.45)
+        self.assertEqual(self.driver.execute_script("return [window.typed,window.submissions]"), [False, 0])
+
+    def test_waits_for_labels_before_typing_even_without_overlay(self):
+        self.load_form("""
+            const next = document.getElementById('next');
+            next.value = 'message.mobile.login.jsp.continue';
+            const user = document.getElementById('user');
+            window.typedEarly = false;
+            user.oninput = () => { if (next.value !== 'Continue') window.typedEarly = true; };
+            setTimeout(() => next.value = 'Continue', 500);
+        """)
+        self.submit_username()
+        self.assertFalse(self.driver.execute_script("return window.typedEarly"))
+
+    def test_payload_for_bank_page_failure(self):
+        failure = {"success": False, "error_type": "BankLoginPageUnavailable",
+                   "error": "ComBank denied resources needed to load the sign-in page."}
+        with patch('main.scrape_account_data', return_value=failure):
+            with self.assertRaises(HTTPException) as ctx:
+                scrape_endpoint(LoginRequest(username="sample-user", password="example"))
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertEqual(ctx.exception.detail["error_type"], "BankLoginPageUnavailable")
+        self.assertNotIn('sample-user', str(ctx.exception.detail))
 
     def test_password_step_only_matches_login_form(self):
         self.load_form("""
