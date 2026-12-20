@@ -1,4 +1,8 @@
 from selenium import webdriver
+from selenium.common.exceptions import (
+    ElementClickInterceptedException, ElementNotInteractableException,
+    InvalidElementStateException, StaleElementReferenceException, TimeoutException,
+)
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -344,7 +348,7 @@ def get_combank_otp():
         latest_email = combank_emails[0]
         otp = latest_email['otp']
         
-        logger.info(f"OTP found from latest ComBank email: {otp} (Subject: {latest_email['subject']})")
+        logger.info("OTP email found")
         return otp
         
     except Exception as e:
@@ -563,11 +567,11 @@ def select_account_in_dropdown(driver, wait, account_number):
             item.click()
         except:
             driver.execute_script("arguments[0].click();", item)
-        logger.info(f"Selected account {account_number} from dropdown")
+        logger.info("Selected account from dropdown")
         time.sleep(5)  # Wait for the panel and transaction table to reload
         return True
     except Exception as e:
-        logger.warning(f"Could not select account {account_number}: {str(e)}")
+        logger.warning("Could not select account: %s", type(e).__name__)
         return False
 
 
@@ -687,6 +691,80 @@ def extract_transactions(driver):
     return transactions
 
 
+# Angular can render more than one input while it replaces a login step.
+# Scope all lookups to the form; a generic ng-model selector can match an
+# unrelated control before the username field is ready.
+USERNAME_FIELD = (
+    '#login-form [textbox-id="username"] input[name="innerInput"][type="text"], '
+    '#login-form [ng-model="wrapper.username"] input[type="text"], '
+    '#login-form input[type="text"][placeholder="Username"]'
+)
+PASSWORD_FIELD = '#login-form input[type="password"]'
+CONTINUE_BUTTON = '#login-form input[type="submit"][value="Continue"]'
+LOGIN_BUTTON = '#login-form input[type="submit"][value="Login"]'
+
+
+def _login_control(driver, selector):
+    """Resolve the current, unobstructed control on each wait poll."""
+    for control in driver.find_elements(By.CSS_SELECTOR, selector):
+        try:
+            if not control.is_displayed() or not control.is_enabled():
+                continue
+            if driver.execute_script("""
+                const field = arguments[0];
+                if (field.readOnly || field.closest('[inert], [aria-hidden="true"]')) return false;
+                const box = field.getBoundingClientRect();
+                return document.elementFromPoint(box.x + box.width / 2,
+                                                 box.y + box.height / 2) === field;
+            """, control):
+                return control
+        except StaleElementReferenceException:
+            continue
+    return None
+
+
+def _fill_login_step(driver, field_selector, button_selector, value, step, timeout=25):
+    """Retry only DOM interaction. A submitted login must never be replayed here."""
+    def fill_and_find_button(browser):
+        try:
+            field = _login_control(browser, field_selector)
+            if field is None:
+                return False
+            if field.get_property("value") != value:
+                field.click()
+                if field.get_property("value"):
+                    field.clear()
+                if not field.get_property("value"):
+                    field.send_keys(value)
+            if field.get_property("value") != value:
+                return False
+            button = _login_control(browser, button_selector)
+            if button is None or field.get_property("value") != value:
+                return False
+            return button
+        except (StaleElementReferenceException, ElementNotInteractableException,
+                ElementClickInterceptedException, InvalidElementStateException):
+            return False
+
+    try:
+        return WebDriverWait(driver, timeout, poll_frequency=0.35).until(fill_and_find_button)
+    except TimeoutException:
+        # Only log counts and HTTP status codes. Never log form values or URLs.
+        diagnostics = driver.execute_script("""
+            return {
+                fields: document.querySelectorAll(arguments[0]).length,
+                buttons: document.querySelectorAll(arguments[1]).length,
+                dialogs: [...document.querySelectorAll('[role="dialog"]')]
+                    .filter(e => e.getClientRects().length > 0).length,
+                failedResources: [...new Set(performance.getEntriesByType('resource')
+                    .filter(r => r.responseStatus >= 400 && new URL(r.name).origin === location.origin)
+                    .map(r => r.responseStatus))]
+            };
+        """, field_selector, button_selector)
+        logger.warning("Login step %s unavailable: %s", step, diagnostics)
+        raise TimeoutException(f"Bank {step} step was not ready for input or submission") from None
+
+
 def scrape_account_data(username: str, password: str, headless: bool = True, retry_count: int = 0):
     """Scrape account balance and transaction data with retry for active session modal"""
     driver = None
@@ -728,107 +806,9 @@ def scrape_account_data(username: str, password: str, headless: bool = True, ret
         wait = WebDriverWait(driver, 10)
         logger.info("Waiting for page elements...")
         
-        # Find and fill username
-        username_input = None
-        try:
-            username_input = wait.until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, 'input[placeholder="Username"]'))
-            )
-        except:
-            try:
-                username_input = wait.until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, 'input[ng-model*="ngModel"]'))
-                )
-            except:
-                username_input = wait.until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, 'input.field[type="text"]'))
-                )
-        
-        wait.until(EC.element_to_be_clickable(username_input))
-        username_input.clear()
-        username_input.send_keys(username)
-        time.sleep(1)
-        
-        # Find and click Continue button
-        continue_button = None
-        try:
-            continue_button = wait.until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, 'input[type="submit"][value="Continue"]'))
-            )
-        except:
-            try:
-                continue_button = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, 'input.button.small[value="Continue"]'))
-                )
-            except:
-                continue_button = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, 'input.button[type="submit"]'))
-                )
-        
-        continue_button.click()
-        time.sleep(3)
-        
-        # Find and fill password
-        password_input = None
-        try:
-            password_input = wait.until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, 'input[type="password"][placeholder="Password"]'))
-            )
-        except:
-            try:
-                password_input = wait.until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, 'input[type="password"][ng-model*="ngModel"]'))
-                )
-            except:
-                password_input = wait.until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, 'input.field[type="password"]'))
-                )
-        
-        wait.until(EC.element_to_be_clickable(password_input))
-        password_input.clear()
-        password_input.send_keys(password)
-        time.sleep(2)
-        
-        # Check if OTP input field appears before login (as per user's description)
-        otp_input = None
-        otp_selectors = [
-            'input[type="text"][placeholder="OTP"]',
-            'input[type="text"][placeholder*="OTP"]',
-            'input.field.textarea-non-bold[placeholder="OTP"]',
-            'input[autocomplete="one-time-code"][placeholder="OTP"]',
-            'input[ng-model*="ngModel"][placeholder="OTP"]'
-        ]
-        
-        # Try to find OTP input before clicking login
-        for selector in otp_selectors:
-            try:
-                otp_input = driver.find_elements(By.CSS_SELECTOR, selector)
-                if otp_input:
-                    otp_input = otp_input[0]
-                    if otp_input.is_displayed():
-                        logger.info("OTP input field found before login")
-                        break
-                otp_input = None
-            except:
-                continue
-        
-        # Find and click Login button
-        login_button = None
-        try:
-            login_button = wait.until(
-                EC.element_to_be_clickable((By.CSS_SELECTOR, 'input[type="submit"][value="Login"]'))
-            )
-        except:
-            try:
-                login_button = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, 'input.button.small[value="Login"]'))
-                )
-            except:
-                login_button = wait.until(
-                    EC.element_to_be_clickable((By.CSS_SELECTOR, 'input.button[type="submit"][value="Login"]'))
-                )
-        
-        login_button.click()
+        _fill_login_step(driver, USERNAME_FIELD, CONTINUE_BUTTON, username, "username").click()
+        logger.info("Username step submitted, waiting for password form")
+        _fill_login_step(driver, PASSWORD_FIELD, LOGIN_BUTTON, password, "password").click()
         logger.info("Login button clicked, waiting for OTP email...")
         time.sleep(5)  # Wait a bit for the page to process
         
@@ -864,26 +844,24 @@ def scrape_account_data(username: str, password: str, headless: bool = True, ret
                 # If it's not a session error, continue (modal check is optional)
                 logger.warning(f"Error checking modal (non-critical): {str(modal_error)}")
         
-        # Now wait 1 minute for OTP email to arrive
         logger.info("Waiting 20 seconds for OTP email to arrive...")
         time.sleep(20)
-        
-        # After waiting, check for OTP input field again (it should be visible now)
-        if not otp_input or not otp_input.is_displayed():
-            logger.info("Looking for OTP input field after login click...")
-            for selector in otp_selectors:
-                try:
-                    otp_elements = driver.find_elements(By.CSS_SELECTOR, selector)
-                    for elem in otp_elements:
-                        if elem.is_displayed():
-                            otp_input = elem
-                            logger.info("OTP input field found after login")
-                            break
-                    if otp_input:
-                        break
-                except:
-                    continue
-        
+
+        # Angular can replace the form after Login. Look up the current
+        # OTP input here rather than keeping a reference from the prior step.
+        otp_input = None
+        otp_selectors = [
+            'input[type="text"][placeholder="OTP"]',
+            'input[type="text"][placeholder*="OTP"]',
+            'input.field.textarea-non-bold[placeholder="OTP"]',
+            'input[autocomplete="one-time-code"][placeholder="OTP"]',
+            'input[ng-model*="ngModel"][placeholder="OTP"]'
+        ]
+        for selector in otp_selectors:
+            otp_input = _login_control(driver, selector)
+            if otp_input is not None:
+                break
+
         # Handle OTP verification
         if otp_input and otp_input.is_displayed():
             logger.info("OTP input field found, retrieving OTP from Gmail...")
@@ -898,7 +876,7 @@ def scrape_account_data(username: str, password: str, headless: bool = True, ret
                 otp = get_combank_otp()
             
             if otp:
-                logger.info(f"OTP retrieved from Gmail: {otp}")
+                logger.info("OTP retrieved from Gmail")
                 # Enter OTP
                 wait.until(EC.element_to_be_clickable(otp_input))
                 otp_input.clear()
@@ -1180,8 +1158,8 @@ def scrape_account_data(username: str, password: str, headless: bool = True, ret
         if not account_numbers:
             # Fallback to the known primary account if the dropdown can't be read
             account_numbers = ['8014929911']
-            logger.warning("Dropdown could not be read; falling back to single account 8014929911")
-        logger.info(f"Accounts to scrape ({len(account_numbers)}): {account_numbers}")
+            logger.warning("Dropdown could not be read; falling back to primary account")
+        logger.info("Accounts to scrape: %d", len(account_numbers))
 
         # Iterate over each account, switching via the dropdown, and collect data.
         accounts_data = []
@@ -1191,7 +1169,7 @@ def scrape_account_data(username: str, password: str, headless: bool = True, ret
                 time.sleep(2)  # ensure its panel is fully rendered
             else:
                 if not select_account_in_dropdown(driver, wait, acc_number):
-                    logger.warning(f"Skipping account {acc_number} - could not select it")
+                    logger.warning("Could not select account %d", index + 1)
                     continue
 
             available_balance, current_balance, total_holds = extract_panel_balances(driver)
@@ -1205,11 +1183,7 @@ def scrape_account_data(username: str, password: str, headless: bool = True, ret
                 'transactions': transactions,
                 'transaction_count': len(transactions)
             })
-            logger.info(
-                f"Scraped account {acc_number}: available={available_balance}, "
-                f"current={current_balance}, holds={total_holds}, "
-                f"transactions={len(transactions)}"
-            )
+            logger.info("Scraped account %d: %d transactions", index + 1, len(transactions))
 
         # Use the first account for the backward-compatible top-level fields.
         first = accounts_data[0] if accounts_data else {}
@@ -1461,7 +1435,7 @@ def export_tokens():
 @app.post("/scrape")
 def scrape_endpoint(request: LoginRequest):
     """Scrape account data using provided credentials"""
-    logger.info(f"Received scrape request for username: {request.username} (headless={request.headless})")
+    logger.info("Received scrape request (headless=%s)", request.headless)
     try:
         result = scrape_account_data(request.username, request.password, headless=request.headless)
         
