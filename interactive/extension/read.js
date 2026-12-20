@@ -1,0 +1,1 @@
+globalThis.bankPanels.read();

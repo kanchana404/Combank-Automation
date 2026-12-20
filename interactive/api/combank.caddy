@@ -1,0 +1,7 @@
+# Imported inside the site block in /etc/caddy/Caddyfile. See Combank-Automation/interactive.
+handle /combank/* {
+	request_body {
+		max_size 16KB
+	}
+	reverse_proxy unix//run/combank-api.sock
+}

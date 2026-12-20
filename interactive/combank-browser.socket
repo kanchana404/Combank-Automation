@@ -1,0 +1,11 @@
+[Unit]
+Description=Private Chrome session control (SSH only)
+
+[Socket]
+ListenStream=/run/combank-browser-control.sock
+SocketMode=0600
+SocketUser=root
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

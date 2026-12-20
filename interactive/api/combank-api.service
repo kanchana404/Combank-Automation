@@ -1,0 +1,27 @@
+[Unit]
+Description=ComBank cron API
+Requires=combank-api.socket
+After=combank-api.socket combank-browser.socket
+
+[Service]
+Type=simple
+User=combank-api
+Group=combank-api
+UMask=0077
+LoadCredential=token.sha256:/etc/combank-api/token.sha256
+ExecStart=/usr/bin/python3 -IB /opt/combank-api/public_api.py
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+CapabilityBoundingSet=
+LimitCORE=0
+TasksMax=32
+MemoryMax=128M

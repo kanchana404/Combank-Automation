@@ -1,0 +1,12 @@
+[Unit]
+Description=ComBank cron API (from Caddy only)
+
+[Socket]
+ListenStream=/run/combank-api.sock
+SocketUser=root
+SocketGroup=caddy
+SocketMode=0660
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

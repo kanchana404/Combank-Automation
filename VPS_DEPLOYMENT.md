@@ -1,5 +1,7 @@
 # Gmail OAuth for the ComBank scraper
 
+This page is about the older Selenium service. To deploy the working scraper, see [interactive/DEPLOY.md](interactive/DEPLOY.md).
+
 Use a trusted Google OAuth client to authorize read-only Gmail access and obtain a matching access token and refresh token. The scraper uses these credentials internally to retrieve ComBank verification emails. It has no HTTP interface for issuing, exporting or setting credentials.
 
 ## Configure the VPS

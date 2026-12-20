@@ -1,0 +1,34 @@
+[Unit]
+Description=Interactive browser for owner sign-in
+Requires=combank-browser.socket
+After=combank-browser.socket network.target
+
+[Service]
+Type=simple
+User=combank-browser
+Group=combank-browser
+UMask=0077
+RuntimeDirectory=combank-browser
+RuntimeDirectoryMode=0700
+StateDirectory=combank-browser
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/combank-browser
+Environment=HOME=/var/lib/combank-browser
+Environment=XDG_RUNTIME_DIR=/run/combank-browser
+ExecStart=/usr/bin/python3 -IB /opt/combank-browser/browser_api.py
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+LimitCORE=0
+TasksMax=384
+MemoryHigh=1G
+MemoryMax=1536M
+CPUQuota=100%
+Nice=10
+TimeoutStopSec=12s
+KillMode=control-group

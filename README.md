@@ -1,5 +1,7 @@
 # ComBank Digital Scraper API
 
+> **Current setup:** the bank blocks the Selenium scraper described below. The working version uses a normal Chrome window on a VPS. See [interactive/DEPLOY.md](interactive/DEPLOY.md).
+
 A FastAPI-based web scraper that automates login to ComBank Digital and extracts account balance and transaction history using Selenium WebDriver.
 
 ## Features
