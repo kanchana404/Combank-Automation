@@ -133,38 +133,62 @@
     throw new Error(why || "incomplete");
   }
 
-  async function switchAccount(current, expected) {
+  async function switchAccount(current, expected, pair) {
     step = "account_picker";
     why = "";
     if (num(one(label)) !== current.data.account_number) throw new Error("changed");
     click(one(label));
-    const options = await waitFor(() => {
-      const items = all(option).filter(el => /^\d{8,14}$/.test(text(el)));
-      return items.length >= 2 && items;
-    });
-    const numbers = options.map(text);
-    if (options.length !== 2 || !numbers.includes(current.data.account_number) ||
-        numbers[0] === numbers[1]) throw new Error("ambiguous");
-    const other = options.find(el => text(el) !== current.data.account_number);
+    let other;
+    if (pair) {
+      // The menu can also list other products, repeated spans and masked cards.
+      // Select only the configured counterpart, then verify the loaded panel.
+      const counterpart = pair[current.data.currency === "LKR" ? "USD" : "LKR"];
+      if (expected && expected !== counterpart) throw new Error("changed");
+      other = await waitFor(() => {
+        const matches = all(option).filter(el => text(el) === counterpart);
+        if (!matches.length) return not("target_missing");
+        const rows = new Set(matches.map(el => el.closest("li")));
+        if (rows.size !== 1) return not("duplicate_target");
+        return matches[0];
+      });
+    } else {
+      const options = await waitFor(() => {
+        const items = all(option).filter(el => /^\d{8,14}$/.test(text(el)));
+        return items.length >= 2 && items;
+      });
+      const numbers = options.map(text);
+      if (options.length !== 2 || !numbers.includes(current.data.account_number) ||
+          numbers[0] === numbers[1]) throw new Error("ambiguous");
+      other = options.find(el => text(el) !== current.data.account_number);
+    }
     const target = text(other);
     if (expected && target !== expected) throw new Error("changed");
     click(other);
     step = "second_account";
-    return waitFor(() => panel(target, current), true);
+    const next = await waitFor(() => panel(target, current), true);
+    if (pair && pair[next.data.currency] !== next.data.account_number) throw new Error("unexpected_pair");
+    return next;
   }
 
   let busy = false;
-  async function read() {
+  async function read(pair) {
     if (busy) return {success: false, error: "busy"};
     busy = true;
     try {
       let first = null;
       step = "account_list";
       why = "";
+      if (pair !== undefined && (!pair || ![pair.LKR, pair.USD].every(v =>
+          typeof v === "string" && /^\d{8,14}$/.test(v)) || pair.LKR === pair.USD))
+        throw new Error("configuration");
       await waitFor(() => true);
       const alreadyOpen = Boolean(one(label));
       if (!alreadyOpen) {
-        const entries = all(savings);
+        let entries = all(savings);
+        if (pair && entries.length > 1) {
+          entries = entries.filter(el => [pair.LKR, pair.USD].includes(num(el)));
+          if (!entries.length) throw new Error("target_missing");
+        }
         if (entries.length > 2 || (entries.length === 2 &&
             (!entries.every(num) || num(entries[0]) === num(entries[1])))) throw new Error("ambiguous");
         first = num(entries[0]);
@@ -172,10 +196,12 @@
       }
       step = "first_account";
       const primary = await waitFor(() => panel(first), true);
-      const secondary = await switchAccount(primary, null);
+      if (pair && pair[primary.data.currency] !== primary.data.account_number)
+        throw new Error("unexpected_pair");
+      const secondary = await switchAccount(primary, null, pair);
       // If the request began on an open panel, reselect it through the normal
       // account picker instead of returning the original on-screen snapshot.
-      const refreshed = alreadyOpen ? await switchAccount(secondary, primary.data.account_number) : primary;
+      const refreshed = alreadyOpen ? await switchAccount(secondary, primary.data.account_number, pair) : primary;
       if (guard() !== "ready") throw new Error("changed");
       const accounts = [refreshed.data, secondary.data];
       return {success: true, accounts, account_count: accounts.length};

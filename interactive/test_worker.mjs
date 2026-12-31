@@ -39,8 +39,8 @@ function fixture(list, answer) {
   start();
   installed();
   return {
-    async ask(action, key = nonce) {
-      await read({action, nonce:key});
+    async ask(action, key = nonce, accounts) {
+      await read({action, nonce:key, accounts});
       return JSON.parse(JSON.stringify(output));
     },
     calls, disconnect
@@ -55,6 +55,16 @@ test("runs only in one active top-level ComBank tab and correlates the reply", a
     target:{tabId:4,frameIds:[0]},world:"ISOLATED",files:["panels.js","state.js"]
   }]);
   f.disconnect();
+});
+
+test("pinned read passes the local pair into the isolated top frame only", async () => {
+  const pair = {LKR:"1111111111",USD:"2222222222"};
+  const f = fixture([tab], {success:true});
+  await f.ask("read",nonce,pair);
+  assert.deepEqual([...f.calls[0].files],["panels.js"]);
+  assert.equal(f.calls[1].world,"ISOLATED");
+  assert.equal(f.calls[1].args[0],pair);
+  assert.equal(typeof f.calls[1].func,"function");
 });
 
 test("no tab, multiple tabs, unrelated and background pages do not run scripts", async () => {

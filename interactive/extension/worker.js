@@ -11,7 +11,7 @@ const signIn = {
   dismiss: step => globalThis.bankLogin.dismiss(step)
 };
 
-async function request(action, step = "", value = "") {
+async function request(action, step = "", value = "", accounts) {
   const login = Object.hasOwn(signIn, action);
   if (!login && !["state", "read"].includes(action)) return {success: false, error: "unknown_action"};
   const tabs = await chrome.tabs.query({url: site + "/*"});
@@ -29,10 +29,12 @@ async function request(action, step = "", value = "") {
     });
     return reply?.result || {success: false, error: "page_unavailable"};
   }
-  const result = await chrome.scripting.executeScript({
-    target: {tabId: tab.id, frameIds: [0]}, world: "ISOLATED",
-    files: ["panels.js", action + ".js"]
-  });
+  const injection = {target: {tabId: tab.id, frameIds: [0]}, world: "ISOLATED"};
+  const pinned = action === "read" && accounts !== undefined;
+  if (pinned) await chrome.scripting.executeScript({...injection, files: ["panels.js"]});
+  const result = await chrome.scripting.executeScript(pinned
+    ? {...injection, func: pair => globalThis.bankPanels.read(pair), args: [accounts]}
+    : {...injection, files: ["panels.js", action + ".js"]});
   if (result.length !== 1 || result[0].frameId !== 0 || !result[0].result)
     return {success: false, error: "page_unavailable"};
   const current = await chrome.tabs.query({url: site + "/*"});
@@ -57,7 +59,7 @@ function connect() {
     const {nonce, action, step, value} = message;
     if (!/^[a-f0-9]{32}$/.test(nonce)) return;
     let result;
-    try { result = await request(action, step, value); }
+    try { result = await request(action, step, value, message.accounts); }
     catch { result = {success: false, error: "page_unavailable"}; }
     if (channel === port) port.postMessage({nonce, result});
   });

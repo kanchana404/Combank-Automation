@@ -8,6 +8,7 @@ import threading
 import unittest
 
 import browser_api
+import native
 
 
 def read_reply(obj, read=True):
@@ -39,6 +40,24 @@ def sample_panels():
 
 
 class LiveTests(unittest.TestCase):
+    def test_local_account_pair(self):
+        rows = sample_panels()
+        pair = {a["currency"]: a["account_number"] for a in rows}
+        reply = {"success": True, "accounts": rows}
+        with TemporaryDirectory() as temp, patch.dict(native.os.environ, {"COMBANK_ACCOUNTS_FILE": temp + "/pair"}), \
+                patch.object(native, "request", return_value=reply) as send:
+            path = Path(temp) / "pair"
+            for invalid in (None, {}, {"LKR": "11111111", "USD": "11111111"}):
+                if invalid is not None:
+                    path.write_text(json.dumps(invalid))
+                self.assertEqual(native.read_accounts()["detail"], "account_list:configuration")
+            send.assert_not_called()
+            path.write_text(json.dumps(pair))
+            self.assertEqual(native.read_accounts(), reply)
+            send.assert_called_once_with("read", accounts=pair)
+            rows[0]["account_number"] = "99999999"
+            self.assertEqual(native.read_accounts()["detail"], "account_picker:unexpected_pair")
+
     def test_one_call(self):
         desktop = Mock()
         desktop.remaining.side_effect = [0, 800, 799]

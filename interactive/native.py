@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import socket
@@ -51,6 +52,30 @@ def signin_step(client):
     return request(data["action"], step=str(data["step"]), value=str(data.get("value", "")))
 
 
+def read_accounts():
+    """Only the local operator can choose the pair. Never accept it from HTTP."""
+    path = os.environ.get("COMBANK_ACCOUNTS_FILE")
+    if path is None:
+        return request("read")
+    try:
+        accounts = json.loads(Path(path).read_text())
+        if (not isinstance(accounts, dict) or set(accounts) != {"LKR", "USD"} or
+                not all(isinstance(v, str) and re.fullmatch(r"[0-9]{8,14}", v)
+                        for v in accounts.values()) or accounts["LKR"] == accounts["USD"]):
+            raise ValueError
+    except (OSError, ValueError):
+        return {"success": False, "error": "accounts_unavailable", "detail": "account_list:configuration"}
+    result = request("read", accounts=accounts)
+    if result.get("success") is True:
+        rows = result.get("accounts")
+        if (not isinstance(rows, list) or len(rows) != 2 or
+                any(not isinstance(r, dict) or r.get("currency") not in ("USD", "LKR") or
+                    r.get("account_number") != accounts[r["currency"]] for r in rows) or
+                rows[0]["currency"] == rows[1]["currency"]):
+            return {"success": False, "error": "accounts_unavailable", "detail": "account_picker:unexpected_pair"}
+    return result
+
+
 def serve():
     manifest = json.loads((Path(__file__).parent / "com.finance.statement_reader.json").read_text())
     if len(sys.argv) < 2 or [sys.argv[1]] != manifest["allowed_origins"]:
@@ -72,7 +97,10 @@ def serve():
                 kind = client.recv(1)
                 action = {b"S": "state", b"R": "read", b"T": "stage"}.get(kind)
                 if action or kind == b"L":
-                    result = request(action) if action else signin_step(client)
+                    if action == "read":
+                        result = read_accounts()
+                    else:
+                        result = request(action) if action else signin_step(client)
                     try:
                         client.sendall(json.dumps(result, allow_nan=False).encode())
                     except OSError:

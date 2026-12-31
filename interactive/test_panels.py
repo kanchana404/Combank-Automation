@@ -68,6 +68,29 @@ def run(page):
     assert read() == {'success': False, 'error': 'accounts_unavailable'}
     assert details[-1] == 'account_picker:ambiguous'
 
+    pair = {"LKR": "1111111111", "USD": "2222222222"}
+    extra = '<li><span class="ng-binding">3333333333</span></li>'
+    expanded = _HTML.replace('<li onmousedown', extra + '<li onmousedown')
+    load(expanded)
+    assert read()["success"] is False and details[-1] == "account_picker:ambiguous"
+    for markup in (expanded, expanded.replace('>1111111111</span>', '>masked</span>'),
+                   expanded.replace('>2222222222</span>', '>2222222222</span><span class="ng-binding">2222222222</span>')):
+        load(markup)
+        pinned = page.evaluate('pair => bankPanels.read(pair)', pair)
+        assert pinned['success'] and {a['currency']:a['account_number'] for a in pinned['accounts']} == pair
+
+    for markup, expected in [
+        (expanded.replace('2222222222', '4444444444'), 'account_picker:target_missing'),
+        (expanded.replace('3333333333', '2222222222'), 'account_picker:duplicate_target'),
+        (expanded.replace('1111111111', '3333333333'), 'first_account:unexpected_pair'),
+    ]:
+        load(markup)
+        page.evaluate('() => {let t = 0; performance.now = () => (t += 5000)}')
+        stopped = page.evaluate('pair => bankPanels.read(pair)', pair)
+        assert stopped == {'success': False, 'error': 'accounts_unavailable', 'detail': expected}, stopped
+    load(expanded)
+    assert page.evaluate('bankPanels.read({})').get('detail') == 'account_list:configuration'
+
     # The bank covers the page with "Please wait" while each account loads. Treating that
     # as a warning stopped every real read. A titled one asks for approval and must stop.
     wait = '<div class="modal-overlay" style="position:fixed;inset:0">Please wait</div>'

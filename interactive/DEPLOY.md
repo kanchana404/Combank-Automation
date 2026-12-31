@@ -113,6 +113,23 @@ rm -rf /root/combank-stage'
 
 The second check must show `"state": "login_required", "extension": "connected"`. That also proves the bank's login page loads from this server. If it stays on `loading`, the bank may be refusing that provider's addresses. Try another provider before going further.
 
+### Pin Finance Tracker's accounts (VPS)
+
+For a tracker with an established LKR and USD pair, use version 1.2.0 or later. The native host can restrict the reader to these two accounts even when ComBank lists additional products. Keep the file off Git and out of the extension package.
+
+1. From the verified active accounts in Finance Tracker, prepare a private JSON object with exactly the keys `LKR` and `USD`. Each value is the full account number as a string, preserving leading zeros. Transfer it over SSH without printing it or putting it in command arguments.
+2. Install it as `/opt/combank-browser/reader/accounts.json` owned by `root:combank-browser` with mode `0640`.
+3. Create `/etc/systemd/system/combank-browser.service.d/accounts.conf` with these lines:
+
+   ```ini
+   [Service]
+   Environment=COMBANK_ACCOUNTS_FILE=/opt/combank-browser/reader/accounts.json
+   ```
+
+4. Run `systemctl daemon-reload`. Restart the browser service only when idle and outside any sign-in cooldown. The reader installer preserves both files on subsequent updates.
+
+Once configured, a missing or malformed file, an unknown first account, an absent or ambiguous target, or a currency mismatch stops the read. The HTTP caller cannot change the pair. Installations without the variable still require exactly two distinct visible numbers.
+
 ### 9. Test it (Mac)
 
 Check the address and token. This never opens the bank:
